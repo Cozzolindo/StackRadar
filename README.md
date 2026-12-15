@@ -170,13 +170,13 @@ Sem VS Code: `source .venv/bin/activate && jupyter lab`.
 
 Enquanto o Airflow não existe, o `cron` do Linux roda bronze, silver e gold uma vez por dia, para ir acumulando histórico. Ele já vem instalado no Ubuntu do WSL. Para conferir se está ativo, use `service cron status`.
 
-Abra o agendador com `crontab -e` e adicione a linha abaixo, que roda todo dia às 9h:
+Abra o agendador com `crontab -e` e adicione a linha abaixo, que roda todo dia às 12h:
 
 ```
-0 9 * * *  cd /mnt/e/Study/pyJobData/pyJobData && mkdir -p logs && .venv/bin/python -m pipeline >> logs/pipeline.log 2>&1
+0 12 * * *  cd /mnt/e/Study/pyJobData/pyJobData && mkdir -p logs && .venv/bin/python -m pipeline >> logs/pipeline.log 2>&1
 ```
 
-- Os cinco campos são minuto, hora, dia do mês, mês e dia da semana. `0 9 * * *` significa "todo dia às 9h00".
+- Os cinco campos são minuto, hora, dia do mês, mês e dia da semana. `0 12 * * *` significa "todo dia às 12h00".
 - O cron usa o caminho completo do `.venv/bin/python` porque não ativa o ambiente virtual.
 - O `pipeline` para na primeira etapa que falhar, então a gold nunca é recalculada sobre uma silver com erro. Uma camada nova entra no `pipeline.py`, sem mudar o crontab.
 - A saída vai para `logs/pipeline.log`, que o git ignora (`*.log`). Para acompanhar, use `tail -f logs/pipeline.log`.
