@@ -1,0 +1,13 @@
+# O que NÃO vai para o "contexto" enviado ao Docker no build.
+.git
+.venv
+venv
+data
+logs
+spark-warehouse
+**/__pycache__
+*.egg-info
+.pytest_cache
+.vscode
+*.ipynb
+.env

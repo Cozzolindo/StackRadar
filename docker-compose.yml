@@ -1,0 +1,13 @@
+# Orquestra os containers do projeto. Por enquanto só o pipeline;
+# Postgres e Airflow entram aqui no próximo passo.
+services:
+  pipeline:
+    # Constrói a imagem a partir do Dockerfile desta pasta e dá o nome "pyjobdata".
+    build: .
+    image: pyjobdata
+    # Bind mount: a pasta data/ do projeto aparece como /app/data no container,
+    # então bronze/silver/gold sobrevivem ao container (provisório até ir para o S3).
+    volumes:
+      - ./data:/app/data
+    # Mesmo comando padrão do Dockerfile; argumentos extras vão no "docker compose run".
+    command: ["python", "-m", "pipeline"]

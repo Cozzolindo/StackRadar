@@ -28,7 +28,7 @@ def silver_row(job_id, salary_min=None, salary_max=None, currency=None, period=N
         "first_seen_at": first_seen, "last_seen_at": last_seen, "last_updated_at": first_seen,
     }
     row.update(overrides)
-    # The schema is DoubleType; Spark refuses Python ints there.
+    # O schema é DoubleType; o Spark recusa ints do Python ali.
     for col in ("salary_min", "salary_max"):
         if row[col] is not None:
             row[col] = float(row[col])
@@ -50,9 +50,9 @@ def test_salary_is_converted_to_brl_per_month(spark, fx):
         silver_row(1, 50, 75, "USD", "hour"),
         silver_row(2, 120000, 120000, "USD", "year"),
         silver_row(3, 8000, 8000, "BRL", "month"),
-        silver_row(4, 5000, 5000, "GBP", "month"),   # no FX rate for GBP in this test
-        silver_row(5, 5000, 5000, "USD", None),      # period unknown
-        silver_row(6),                               # no salary at all
+        silver_row(4, 5000, 5000, "GBP", "month"),   # sem cotação de GBP neste teste
+        silver_row(5, 5000, 5000, "USD", None),      # período desconhecido
+        silver_row(6),                               # sem salário
     ])
 
     # $50/h * 5 BRL * 173.33h
@@ -63,7 +63,7 @@ def test_salary_is_converted_to_brl_per_month(spark, fx):
     for job_id in (4, 5, 6):
         assert jobs[job_id].salary_mid_brl_month is None
         assert jobs[job_id].salary_band is None
-    # Original values are kept next to the converted ones.
+    # Os valores originais são mantidos ao lado dos convertidos.
     assert (jobs[4].salary_currency, jobs[4].salary_min) == ("GBP", 5000)
 
 
@@ -126,7 +126,7 @@ def test_fx_validation_rejects_duplicates_and_bad_rates(spark):
 def test_seed_file_covers_every_parsed_currency(spark):
     fx = gold_jobs.read_fx_rates(spark)
     currencies = {r.currency for r in fx.collect()}
-    # Keep in sync with the currencies detected by silver_jobs.parse_salary.
+    # Manter em sincronia com as moedas detectadas por silver_jobs.parse_salary.
     assert currencies == {"USD", "BRL", "EUR", "GBP", "CAD", "AUD"}
 
 

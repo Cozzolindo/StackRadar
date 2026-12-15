@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 
 SOURCE = "remotive"
 URL = "https://remotive.com/api/remote-jobs"
-HASH_FILE = "_last_hash"  # leading '_' keeps Spark from reading it as data
+HASH_FILE = "_last_hash"  # o '_' no início faz o Spark não ler o arquivo como dado
 
 
 def fetch_jobs(session):
@@ -43,7 +43,7 @@ def write_bronze(envelope, ingested_at):
         logger.info("Payload unchanged since last run, skipping write.")
         return None
 
-    # Data first, then hash: a crash in between causes a re-write, never data loss.
+    # Primeiro os dados, depois o hash: uma falha no meio causa regravação, nunca perda de dados.
     file_path = generate_filename(base_path, SOURCE, ingested_at)
     atomic_write_json(file_path, envelope)
     atomic_write_text(hash_file, payload_hash)
@@ -53,7 +53,7 @@ def write_bronze(envelope, ingested_at):
 
 
 def extract_jobs(session=None):
-    # Read the clock once so the partition date and filename always agree.
+    # Lê o relógio uma única vez para que a data da partição e o nome do arquivo sempre coincidam.
     ingested_at = datetime.now(TIMEZONE).replace(microsecond=0)
     status, payload = fetch_jobs(session or get_session())
     envelope = build_envelope(payload, status, ingested_at)

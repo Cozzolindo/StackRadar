@@ -78,8 +78,8 @@ SILVER_SCHEMA = T.StructType([
     T.StructField("last_updated_at", T.TimestampType()),
 ])
 
-# An amount like "35", "3.5", "57k" or "8mil" (after normalisation: lowercase, no spaces, "." as decimal mark).
-# The empty alternative keeps group 2 always matched, so both extract_all arrays stay aligned.
+# Um valor como "35", "3.5", "57k" ou "8mil" (após normalizar: minúsculas, sem espaços, "." como separador decimal).
+# A alternativa vazia garante que o grupo 2 sempre case, mantendo alinhados os dois arrays do extract_all.
 SALARY_AMOUNT = r"(\d+(?:\.\d+)?)(k|mil|)"
 
 HTML_ENTITIES = {"&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'"}
@@ -92,14 +92,14 @@ def read_bronze(spark, ingestion_date=None):
         spark.read.schema(BRONZE_SCHEMA)
         .option("multiLine", True)
         .option("basePath", str(root))
-        # Skips leftover *.tmp files from an interrupted write.
+        # Ignora arquivos *.tmp que sobraram de uma gravação interrompida.
         .option("pathGlobFilter", "*.json")
         .json(str(path))
     )
 
 
 def split_list(col):
-    # "Americas, LATAM,  Canada" -> ["Americas", "LATAM", "Canada"]; null or blank -> [].
+    # "Americas, LATAM,  Canada" -> ["Americas", "LATAM", "Canada"]; nulo ou vazio -> [].
     items = F.transform(F.split(F.coalesce(col, F.lit("")), ","), lambda x: F.trim(x))
     return F.array_distinct(F.filter(items, lambda x: x != ""))
 
@@ -116,16 +116,16 @@ def html_to_text(col):
 
 
 def parse_salary(raw):
-    """Split free-text salary ("$35,3k- $52k", "$14 - $20/hour", "R$ 8.000,00/mês") into typed columns.
+    """Separa o salário em texto livre ("$35,3k- $52k", "$14 - $20/hour", "R$ 8.000,00/mês") em colunas tipadas.
 
-    Understands English and Portuguese period words. Spaces are removed before matching,
-    so Portuguese patterns are explicit ("/ano", "porano") to avoid hits like "plano".
+    Entende períodos em inglês e português. Os espaços são removidos antes da busca,
+    por isso os padrões em português são explícitos ("/ano", "porano"), evitando casar com "plano".
 
-    Amounts stay in the posted period and currency; annualising is left to gold.
-    Every column is null when the text has no amount.
+    Os valores ficam no período e na moeda anunciados; a conversão fica para a gold.
+    Todas as colunas ficam nulas quando o texto não tem valor.
     """
     text = F.regexp_replace(F.lower(F.regexp_replace(raw, r"\s+", "")), "[–—]", "-")
-    # "100,000" / "100.000" are thousands separators; the remaining "35,3k" is a decimal comma.
+    # "100,000" / "100.000" são separadores de milhar; no "35,3k" que sobra, a vírgula é decimal.
     numeric = F.regexp_replace(text, r"(\d)[,.](\d{3})(?!\d)", "$1$2")
     numeric = F.regexp_replace(numeric, r"(\d),(\d)", "$1.$2")
 
@@ -136,14 +136,14 @@ def parse_salary(raw):
     )
     first = F.try_element_at(amounts, F.lit(1))
     second = F.coalesce(F.try_element_at(amounts, F.lit(2)), first)
-    # "$20-35k": the "k" on the upper bound also applies to the lower one.
+    # "$20-35k": o "k" do limite superior vale também para o inferior.
     first = F.when((first < 1000) & (second >= 1000) & (first * 1000 <= second), first * 1000).otherwise(first)
 
     period = (
         F.when(text.rlike(r"hour|/hr|/h\b|/hora|porhora"), "hour")
         .when(text.rlike(r"month|/mo\b|/m[eê]s|porm[eê]s|aom[eê]s|mensal"), "month")
         .when(text.rlike(r"year|annual|/yr\b|/ano|porano|aoano|anual"), "year")
-        # No period written: only a five-figure amount is safely a yearly salary.
+        # Sem período escrito: só um valor de cinco dígitos é seguramente um salário anual.
         .when(second >= 10000, "year")
     )
     currency = (
@@ -151,7 +151,7 @@ def parse_salary(raw):
         .when(text.rlike(r"£|gbp"), "GBP")
         .when(text.rlike(r"cad|c\$"), "CAD")
         .when(text.rlike(r"aud|a\$"), "AUD")
-        # Must come before USD: "R$" also contains "$".
+        # Precisa vir antes do USD: "R$" também contém "$".
         .when(text.rlike(r"r\$|brl|reais"), "BRL")
         .when(text.rlike(r"\$|usd"), "USD")
     )
@@ -196,7 +196,7 @@ def transform(bronze_df):
         "record_hash", F.sha2(F.to_json(F.struct(*BUSINESS_COLUMNS)), 256)
     )
 
-    # The same posting shows up in every daily snapshot; keep the latest one per batch.
+    # A mesma vaga aparece em todo snapshot diário; mantém a mais recente de cada lote.
     latest_first = Window.partitionBy(*KEY_COLUMNS).orderBy(F.col("ingested_at").desc())
     return (
         silver.withColumn("_rn", F.row_number().over(latest_first))
@@ -218,7 +218,7 @@ def validate(df):
         errors.append(f"{stats['null_job_id']} rows with null job_id")
     if stats["null_title"]:
         errors.append(f"{stats['null_title']} rows with null title")
-    # countDistinct ignores nulls, so only compare when keys are complete.
+    # countDistinct ignora nulos, então só compara quando as chaves estão completas.
     if not stats["null_job_id"] and stats["distinct_keys"] != stats["rows"]:
         errors.append(f"{stats['rows'] - stats['distinct_keys']} duplicate (source, job_id) rows")
     if errors:
@@ -227,8 +227,8 @@ def validate(df):
 
 
 def add_missing_columns(spark, path):
-    # Tables created before a column was added to SILVER_SCHEMA get it here (null for old rows).
-    # Old rows are filled on the next full rerun, because the new column changes record_hash.
+    # Tabelas criadas antes de uma coluna entrar no SILVER_SCHEMA a recebem aqui (nula nas linhas antigas).
+    # As linhas antigas são preenchidas no próximo reprocessamento completo, pois a coluna nova muda o record_hash.
     existing = set(DeltaTable.forPath(spark, path).toDF().columns)
     missing = [f for f in SILVER_SCHEMA.fields if f.name not in existing]
     if missing:
@@ -241,7 +241,7 @@ def upsert_silver(spark, df):
     path = str(silver_path(TABLE))
     DeltaTable.createIfNotExists(spark).location(path).addColumns(SILVER_SCHEMA).execute()
     add_missing_columns(spark, path)
-    # Load after any ALTER: a DeltaTable keeps the schema it was opened with.
+    # Carrega depois de qualquer ALTER: um DeltaTable mantém o schema com que foi aberto.
     target = DeltaTable.forPath(spark, path)
 
     first_seen = "least(t.first_seen_at, s.ingested_at)"
@@ -251,13 +251,13 @@ def upsert_silver(spark, df):
     (
         target.alias("t")
         .merge(df.alias("s"), " AND ".join(f"t.{c} = s.{c}" for c in KEY_COLUMNS))
-        # Content changed: take the new values, unless this batch is older than what we have.
+        # Conteúdo mudou: assume os valores novos, a menos que este lote seja mais antigo que o já gravado.
         .whenMatchedUpdate(
             condition="t.record_hash <> s.record_hash AND s.ingested_at >= t.last_updated_at",
             set={**changed_values, "last_updated_at": "s.ingested_at",
                  "first_seen_at": first_seen, "last_seen_at": last_seen},
         )
-        # Same content (or an older backfill): only widen the seen window. No-op on reruns.
+        # Mesmo conteúdo (ou backfill mais antigo): só amplia a janela em que a vaga foi vista. Não faz nada em reexecuções.
         .whenMatchedUpdate(
             condition="s.ingested_at > t.last_seen_at OR s.ingested_at < t.first_seen_at",
             set={"first_seen_at": first_seen, "last_seen_at": last_seen},

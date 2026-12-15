@@ -36,7 +36,7 @@ def ts(day, hour=8):
 
 
 def as_collected(dt):
-    # collect() returns naive datetimes in the machine's local timezone, so compare in that zone.
+    # collect() devolve datetimes sem fuso no horário local da máquina, então compara nesse fuso.
     return dt.astimezone().replace(tzinfo=None)
 
 
@@ -66,15 +66,15 @@ def test_transform_casts_and_cleans(spark):
     assert row.tags == ["python", "spark"]
     assert row.required_locations == ["Worldwide"]
     assert row.salary_raw is None
-    # Remotive omits the offset; Spark parses it as UTC (session timezone).
+    # A Remotive omite o offset; o Spark interpreta como UTC (fuso da sessão).
     assert row.publication_date == as_collected(datetime(2026, 10, 11, 20, 17, 27, tzinfo=timezone.utc))
-    # The description is intentionally left out of silver for now.
+    # A descrição fica de fora da silver de propósito, por enquanto.
     assert "description" not in row.asDict()
     assert len(row.record_hash) == 64
 
 
 SALARY_CASES = [
-    # raw,                   min,     max,     currency, period
+    # texto,                 mín,     máx,     moeda,    período
     ("$25k - $35k",          25000,   35000,   "USD", "year"),
     ("$57K - $67K",          57000,   67000,   "USD", "year"),
     ("$20k -$35k",           20000,   35000,   "USD", "year"),
@@ -93,7 +93,7 @@ SALARY_CASES = [
     ("R$ 120k por ano",      120000,  120000,  "BRL", "year"),
     ("R$ 8 mil mensal",      8000,    8000,    "BRL", "month"),
     ("BRL 1.500,50",         1500.5,  1500.5,  "BRL", None),
-    # "plano" must not be read as "ano" (year).
+    # "plano" não pode ser lido como "ano".
     ("R$ 5.000 + plano de saúde", 5000, 5000,  "BRL", None),
     ("Competitive",          None,    None,    None,  None),
     ("",                     None,    None,    None,  None),
@@ -119,7 +119,7 @@ def test_transform_splits_required_locations(spark, raw, expected):
     row = silver_jobs.transform(silver_jobs.read_bronze(spark)).collect()[0]
 
     assert row.required_locations == expected
-    # The original text stays next to the array, like salary_raw.
+    # O texto original fica ao lado do array, como no salary_raw.
     assert row.candidate_required_location == (raw.strip() or None if raw else None)
 
 
@@ -199,7 +199,7 @@ def test_older_backfill_does_not_overwrite_newer_values(spark):
 def test_run_adds_new_columns_to_existing_table(spark):
     write_snapshot([make_job(1, salary="$25k - $35k")], ts(21))
     path = str(silver_jobs.silver_path("jobs"))
-    # A table written before the salary columns existed.
+    # Uma tabela gravada antes de as colunas de salário existirem.
     legacy = [f for f in silver_jobs.SILVER_SCHEMA.fields if not f.name.startswith("salary_") or f.name == "salary_raw"]
     spark.createDataFrame([], silver_jobs.T.StructType(legacy)).write.format("delta").save(path)
 

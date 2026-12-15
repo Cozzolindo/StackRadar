@@ -1,10 +1,10 @@
-"""Main routine: bronze -> silver -> gold in one Spark session.
+"""Rotina principal: bronze -> silver -> gold numa única sessão Spark.
 
-    python -m pipeline                 # collect, transform and build gold
-    python -m pipeline --show          # same, then print every output table
-    python -m pipeline --skip-extract  # rebuild silver and gold from the bronze on disk
+    python -m pipeline                 # coleta, transforma e monta a gold
+    python -m pipeline --show          # o mesmo e, depois, imprime todas as tabelas geradas
+    python -m pipeline --skip-extract  # refaz silver e gold a partir da bronze em disco
 
-The cron job (and later each Airflow task) calls this code; the notebook only calls it too.
+O cron (e, depois, cada task do Airflow) chama este código; o notebook também só o chama.
 """
 import argparse
 import logging
