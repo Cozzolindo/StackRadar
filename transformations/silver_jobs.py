@@ -48,7 +48,7 @@ KEY_COLUMNS = ["source", "job_id"]
 
 BUSINESS_COLUMNS = [
     "url", "title", "company_name", "company_logo_url", "category", "tags", "job_type",
-    "publication_date", "candidate_required_location", "salary_raw",
+    "publication_date", "candidate_required_location", "required_locations", "salary_raw",
     "salary_min", "salary_max", "salary_currency", "salary_period",
 ]
 
@@ -64,6 +64,7 @@ SILVER_SCHEMA = T.StructType([
     T.StructField("job_type", T.StringType()),
     T.StructField("publication_date", T.TimestampType()),
     T.StructField("candidate_required_location", T.StringType()),
+    T.StructField("required_locations", T.ArrayType(T.StringType())),
     T.StructField("salary_raw", T.StringType()),
     T.StructField("salary_min", T.DoubleType()),
     T.StructField("salary_max", T.DoubleType()),
@@ -77,8 +78,9 @@ SILVER_SCHEMA = T.StructType([
     T.StructField("last_updated_at", T.TimestampType()),
 ])
 
-# An amount like "35", "3.5" or "57k" (after normalisation: lowercase, no spaces, "." as decimal mark).
-SALARY_AMOUNT = r"(\d+(?:\.\d+)?)(k?)"
+# An amount like "35", "3.5", "57k" or "8mil" (after normalisation: lowercase, no spaces, "." as decimal mark).
+# The empty alternative keeps group 2 always matched, so both extract_all arrays stay aligned.
+SALARY_AMOUNT = r"(\d+(?:\.\d+)?)(k|mil|)"
 
 HTML_ENTITIES = {"&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'"}
 
@@ -96,6 +98,12 @@ def read_bronze(spark, ingestion_date=None):
     )
 
 
+def split_list(col):
+    # "Americas, LATAM,  Canada" -> ["Americas", "LATAM", "Canada"]; null or blank -> [].
+    items = F.transform(F.split(F.coalesce(col, F.lit("")), ","), lambda x: F.trim(x))
+    return F.array_distinct(F.filter(items, lambda x: x != ""))
+
+
 def clean_text(col):
     return F.nullif(F.trim(col), F.lit(""))
 
@@ -108,7 +116,10 @@ def html_to_text(col):
 
 
 def parse_salary(raw):
-    """Split Remotive's free-text salary ("$35,3k- $52k", "$14 - $20/hour") into typed columns.
+    """Split free-text salary ("$35,3k- $52k", "$14 - $20/hour", "R$ 8.000,00/mês") into typed columns.
+
+    Understands English and Portuguese period words. Spaces are removed before matching,
+    so Portuguese patterns are explicit ("/ano", "porano") to avoid hits like "plano".
 
     Amounts stay in the posted period and currency; annualising is left to gold.
     Every column is null when the text has no amount.
@@ -121,7 +132,7 @@ def parse_salary(raw):
     amounts = F.zip_with(
         F.regexp_extract_all(numeric, F.lit(SALARY_AMOUNT), 1),
         F.regexp_extract_all(numeric, F.lit(SALARY_AMOUNT), 2),
-        lambda n, k: n.cast("double") * F.when(k == "k", 1000).otherwise(1),
+        lambda n, k: n.cast("double") * F.when(k.isin("k", "mil"), 1000).otherwise(1),
     )
     first = F.try_element_at(amounts, F.lit(1))
     second = F.coalesce(F.try_element_at(amounts, F.lit(2)), first)
@@ -129,9 +140,9 @@ def parse_salary(raw):
     first = F.when((first < 1000) & (second >= 1000) & (first * 1000 <= second), first * 1000).otherwise(first)
 
     period = (
-        F.when(text.rlike(r"hour|/hr|/h\b"), "hour")
-        .when(text.rlike(r"month|/mo\b"), "month")
-        .when(text.rlike(r"year|annual|/yr\b"), "year")
+        F.when(text.rlike(r"hour|/hr|/h\b|/hora|porhora"), "hour")
+        .when(text.rlike(r"month|/mo\b|/m[eê]s|porm[eê]s|aom[eê]s|mensal"), "month")
+        .when(text.rlike(r"year|annual|/yr\b|/ano|porano|aoano|anual"), "year")
         # No period written: only a five-figure amount is safely a yearly salary.
         .when(second >= 10000, "year")
     )
@@ -140,6 +151,8 @@ def parse_salary(raw):
         .when(text.rlike(r"£|gbp"), "GBP")
         .when(text.rlike(r"cad|c\$"), "CAD")
         .when(text.rlike(r"aud|a\$"), "AUD")
+        # Must come before USD: "R$" also contains "$".
+        .when(text.rlike(r"r\$|brl|reais"), "BRL")
         .when(text.rlike(r"\$|usd"), "USD")
     )
 
@@ -173,6 +186,7 @@ def transform(bronze_df):
         clean_text(F.col("job.job_type")).alias("job_type"),
         F.to_timestamp(F.col("job.publication_date")).alias("publication_date"),
         clean_text(F.col("job.candidate_required_location")).alias("candidate_required_location"),
+        split_list(F.col("job.candidate_required_location")).alias("required_locations"),
         clean_text(F.col("job.salary")).alias("salary_raw"),
         *parse_salary(F.col("job.salary")),
         #F.col("job.description").alias("description_html"),

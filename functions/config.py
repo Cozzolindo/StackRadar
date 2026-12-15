@@ -17,3 +17,12 @@ def bronze_path(source):
 
 def silver_path(table):
     return data_dir()/"silver"/table
+
+
+def gold_path(table):
+    return data_dir()/"gold"/table
+
+
+def seed_path(name):
+    # Versioned reference data (e.g. FX rates); lives in the repo, not in the data dir.
+    return PROJECT_ROOT/"seeds"/name

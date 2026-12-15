@@ -64,6 +64,7 @@ def test_transform_casts_and_cleans(spark):
     assert row.title == "Data Engineer"
     assert row.company_name == "Acme"
     assert row.tags == ["python", "spark"]
+    assert row.required_locations == ["Worldwide"]
     assert row.salary_raw is None
     # Remotive omits the offset; Spark parses it as UTC (session timezone).
     assert row.publication_date == as_collected(datetime(2026, 10, 11, 20, 17, 27, tzinfo=timezone.utc))
@@ -86,6 +87,14 @@ SALARY_CASES = [
     ("$14/hour",             14,      14,      "USD", "hour"),
     ("€60k - €70k",          60000,   70000,   "EUR", "year"),
     ("$5000",                5000,    5000,    "USD", None),
+    ("R$ 8.000,00/mês",      8000,    8000,    "BRL", "month"),
+    ("R$ 6.000 - R$ 9.000 por mês", 6000, 9000, "BRL", "month"),
+    ("R$ 50/hora",           50,      50,      "BRL", "hour"),
+    ("R$ 120k por ano",      120000,  120000,  "BRL", "year"),
+    ("R$ 8 mil mensal",      8000,    8000,    "BRL", "month"),
+    ("BRL 1.500,50",         1500.5,  1500.5,  "BRL", None),
+    # "plano" must not be read as "ano" (year).
+    ("R$ 5.000 + plano de saúde", 5000, 5000,  "BRL", None),
     ("Competitive",          None,    None,    None,  None),
     ("",                     None,    None,    None,  None),
     (None,                   None,    None,    None,  None),
@@ -97,6 +106,21 @@ def test_parse_salary(spark):
     got = [tuple(r) for r in df.select(F.col("raw"), *silver_jobs.parse_salary(F.col("raw"))).collect()]
 
     assert got == [(raw, *(None if v is None else v for v in rest)) for raw, *rest in SALARY_CASES]
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Americas, LATAM, Canada, USA timezones", ["Americas", "LATAM", "Canada", "USA timezones"]),
+    ("  Europe ,, EMEA , Europe", ["Europe", "EMEA"]),
+    ("", []),
+    (None, []),
+])
+def test_transform_splits_required_locations(spark, raw, expected):
+    write_snapshot([make_job(candidate_required_location=raw)], ts(21))
+    row = silver_jobs.transform(silver_jobs.read_bronze(spark)).collect()[0]
+
+    assert row.required_locations == expected
+    # The original text stays next to the array, like salary_raw.
+    assert row.candidate_required_location == (raw.strip() or None if raw else None)
 
 
 def test_transform_keeps_latest_snapshot_per_job(spark):

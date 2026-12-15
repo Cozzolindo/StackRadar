@@ -2,7 +2,7 @@
 
 Pipeline ELT que coleta vagas de TI remotas da API pública do [Remotive](https://remotive.com/api/remote-jobs) e as organiza em uma arquitetura medalhão (bronze → silver → gold), usando PySpark e Delta Lake.
 
-> Projeto de portfólio/estudo. Status atual: **bronze** e **silver** implementados. **Gold**, Docker e orquestração com Airflow ainda não existem.
+> Projeto de portfólio/estudo. Status atual: **bronze**, **silver** e **gold** implementados. Docker, orquestração com Airflow e dashboard ainda não existem.
 
 ## Arquitetura
 
@@ -14,15 +14,23 @@ API Remotive ──► ingestion/extract_remote.py ──► data/bronze/remotiv
                                                           │
                                                           ▼
                                               data/silver/jobs/  (tabela Delta)
+                                                          │
+                                                          ▼
+                 seeds/fx_rates.csv ──► transformations/gold_jobs.py (PySpark)
+                                                          │
+                                                          ▼
+                    data/gold/{jobs, salary_bands, tag_demand, jobs_by_location}/  (tabelas Delta)
 ```
 
 | Camada | O que contém | Como é gravada |
 |---|---|---|
 | **Bronze** | Resposta completa da API, sem alterações, mais metadados da coleta (`source`, `ingested_at`, `http_status`, `record_count`, `payload_hash`). | Um arquivo JSON por coleta. Se o conteúdo for idêntico ao da última coleta do dia, nada é gravado. |
-| **Silver** | Uma linha por vaga `(source, job_id)`, com tipos corrigidos, textos limpos e salário separado em mínimo, máximo, moeda e período. A descrição da vaga fica só na bronze. | `MERGE` em tabela Delta. Rodar duas vezes com os mesmos dados não duplica nada. |
-| **Gold** | Ainda não implementada. | — |
+| **Silver** | Uma linha por vaga `(source, job_id)`, com tipos corrigidos, textos limpos, `tags` e localizações em arrays e salário separado em mínimo, máximo, moeda e período. A descrição da vaga fica só na bronze. | `MERGE` em tabela Delta. Rodar duas vezes com os mesmos dados não duplica nada. |
+| **Gold** | Tabelas prontas para o dashboard: salário convertido para reais (R$) por mês, faixas salariais, demanda por tecnologia, vagas por região e tempo de vida das vagas. | Recalculada inteira a partir da silver a cada execução (`overwrite`). Rodar duas vezes dá o mesmo resultado. |
 
 A tabela silver também guarda `first_seen_at`, `last_seen_at` e `last_updated_at`, o que permite saber por quanto tempo cada vaga ficou publicada e quando ela mudou.
+
+A localização exigida vem da API como texto livre (`"Americas, LATAM, Canada"`). A silver guarda o texto original em `candidate_required_location` e a lista em `required_locations` (`["Americas", "LATAM", "Canada"]`): separada por vírgula, sem espaços nas pontas, sem itens vazios ou repetidos. Sem localização, a lista fica vazia, como em `tags`.
 
 Colunas de salário da silver:
 
@@ -30,8 +38,19 @@ Colunas de salário da silver:
 |---|---|---|
 | `salary_raw` | `$3.5k–$5k/month` | Texto original da API. |
 | `salary_min` / `salary_max` | `3500.0` / `5000.0` | Valor único (`"$14/hour"`) preenche os dois. |
-| `salary_currency` | `USD` | Pelo símbolo ou código: USD, EUR, GBP, CAD, AUD. |
-| `salary_period` | `month` | `hour`, `month`, `year` ou nulo quando não dá para saber. |
+| `salary_currency` | `USD` | Pelo símbolo ou código: USD, BRL (`R$`), EUR, GBP, CAD, AUD. |
+| `salary_period` | `month` | `hour`, `month`, `year` ou nulo quando não dá para saber. Entende inglês e português (`/hora`, `por mês`, `mensal`, `por ano`). |
+
+Tabelas da gold:
+
+| Tabela | Uma linha por | Principais colunas |
+|---|---|---|
+| `jobs` | vaga | `salary_min_brl_month`, `salary_max_brl_month`, `salary_mid_brl_month`, `salary_band`, `fx_rate_to_brl`, `days_online`, `is_active`, além dos valores originais de salário |
+| `salary_bands` | faixa × categoria × tipo de contrato | `jobs`, `avg_salary_mid_brl_month`, `min_salary_brl_month`, `max_salary_brl_month` |
+| `tag_demand` | tecnologia (tag) | `jobs`, `active_jobs`, `jobs_with_salary`, `avg_salary_mid_brl_month` |
+| `jobs_by_location` | região × categoria × tipo de contrato | `jobs`, `active_jobs`. Uma vaga conta uma vez em cada região de `required_locations`; sem localização, entra como `Unspecified` |
+
+Faixas salariais (R$ por mês, pelo ponto médio entre mínimo e máximo): `< 5k`, `5k-10k`, `10k-15k`, `15k-20k`, `20k-30k`, `30k-50k`, `50k+`. A coluna `salary_band_order` serve para ordenar as faixas no dashboard.
 
 ## Estrutura do projeto
 
@@ -44,8 +63,12 @@ ingestion/
   extract_remote.py    camada bronze: busca na API e grava o JSON
 transformations/
   silver_jobs.py       camada silver: lê o bronze, limpa, interpreta o salário, valida e faz o MERGE
+  gold_jobs.py         camada gold: converte o salário, monta as faixas e as agregações para o dashboard
+seeds/
+  fx_rates.csv         cotações fixas usadas pela gold para converter para reais
 tests/                 testes com pytest (os da silver sobem um Spark local)
-rotina_pricipal.ipynb  notebook para explorar bronze e silver
+pipeline.py            rotina principal: roda bronze → silver → gold e imprime as tabelas de saída
+rotina_pricipal.ipynb  notebook que chama o pipeline.py e mostra as tabelas de cada camada
 data/                  dados gerados (ignorado pelo git)
 ```
 
@@ -74,6 +97,16 @@ Ative o ambiente virtual (`source .venv/bin/activate`) em todo terminal novo. Se
 
 Rode sempre a partir da raiz do projeto e use `python -m`, para que os imports de `functions.*` funcionem.
 
+**Rotina principal: as três camadas de uma vez**
+
+```bash
+python -m pipeline                 # coleta da API, silver e gold
+python -m pipeline --show          # o mesmo, e imprime as tabelas de saída de cada camada
+python -m pipeline --skip-extract  # não chama a API; recalcula silver e gold a partir da bronze em disco
+```
+
+Roda tudo numa única sessão Spark e para na primeira etapa que falhar. É o que o cron executa, e é o que o notebook chama. As seções abaixo mostram como rodar cada camada separadamente.
+
 **1. Bronze: coletar vagas da API**
 
 ```bash
@@ -91,25 +124,38 @@ python -m transformations.silver_jobs                      # processa todo o bro
 
 Rode a bronze antes, pois a silver precisa de arquivos para ler. Na primeira execução o Spark baixa os jars do Delta, o que leva um ou dois minutos. O resultado fica em `data/silver/jobs/`, e o log final informa quantas vagas foram processadas.
 
-**3. Consultar o resultado**
+**3. Gold: tabelas para o dashboard**
+
+```bash
+python -m transformations.gold_jobs
+```
+
+Lê a silver inteira e as cotações de `seeds/fx_rates.csv`, e regrava as quatro tabelas em `data/gold/`. O log informa quantas linhas cada tabela recebeu.
+
+**4. Consultar o resultado**
 
 ```bash
 python - <<'EOF'
 from functions.spark import get_spark
-from functions.config import silver_path
+from functions.config import gold_path, silver_path
 
 spark = get_spark("inspect")
 df = spark.read.format("delta").load(str(silver_path("jobs")))
 df.printSchema()
 df.select("job_id", "title", "company_name", "category", "first_seen_at", "last_seen_at").show(10, truncate=False)
 df.select("job_id", "salary_raw", "salary_min", "salary_max", "salary_currency", "salary_period").show(10, truncate=False)
+
+gold = spark.read.format("delta").load(str(gold_path("jobs")))
+gold.select("job_id", "salary_raw", "salary_mid_brl_month", "salary_band", "days_online", "is_active").show(10, truncate=False)
 spark.stop()
 EOF
 ```
 
-**4. Notebook**
+**5. Notebook**
 
-O `rotina_pricipal.ipynb` precisa rodar no Python do WSL, onde estão o Java e o `.venv`. Com o Python do Windows, o Spark falha com `JAVA_GATEWAY_EXITED`, porque não encontra o Java.
+O `rotina_pricipal.ipynb` é a rotina principal em formato de notebook. Ele executa o `pipeline.py` (com a opção de não chamar a API) e imprime, uma célula por camada, as tabelas de saída da bronze, da silver e das quatro tabelas gold. O notebook não tem lógica própria: tudo vem do `pipeline.py`.
+
+Ele precisa rodar no Python do WSL, onde estão o Java e o `.venv`. Com o Python do Windows, o Spark falha com `JAVA_GATEWAY_EXITED`, porque não encontra o Java.
 
 No VS Code:
 
@@ -120,19 +166,19 @@ No VS Code:
 
 Sem VS Code: `source .venv/bin/activate && jupyter lab`.
 
-**5. Agendamento diário com cron (provisório)**
+**6. Agendamento diário com cron (provisório)**
 
-Enquanto o Airflow não existe, o `cron` do Linux roda bronze e silver uma vez por dia, para ir acumulando histórico. Ele já vem instalado no Ubuntu do WSL. Para conferir se está ativo, use `service cron status`.
+Enquanto o Airflow não existe, o `cron` do Linux roda bronze, silver e gold uma vez por dia, para ir acumulando histórico. Ele já vem instalado no Ubuntu do WSL. Para conferir se está ativo, use `service cron status`.
 
-Abra o agendador com `crontab -e` e adicione a linha abaixo, que roda todo dia às 9h:
+Abra o agendador com `crontab -e` e adicione a linha abaixo, que roda todo dia às 12h:
 
 ```
-0 9 * * *  cd /mnt/e/Study/pyJobData/pyJobData && mkdir -p logs && .venv/bin/python -m ingestion.extract_remote >> logs/pipeline.log 2>&1 && .venv/bin/python -m transformations.silver_jobs >> logs/pipeline.log 2>&1
+0 12 * * *  cd /mnt/e/Study/pyJobData/pyJobData && mkdir -p logs && .venv/bin/python -m pipeline >> logs/pipeline.log 2>&1
 ```
 
-- Os cinco campos são minuto, hora, dia do mês, mês e dia da semana. `0 9 * * *` significa "todo dia às 9h00".
+- Os cinco campos são minuto, hora, dia do mês, mês e dia da semana. `0 12 * * *` significa "todo dia às 12h00".
 - O cron usa o caminho completo do `.venv/bin/python` porque não ativa o ambiente virtual.
-- A silver só roda se a bronze terminar sem erro (`&&`).
+- O `pipeline` para na primeira etapa que falhar, então a gold nunca é recalculada sobre uma silver com erro. Uma camada nova entra no `pipeline.py`, sem mudar o crontab.
 - A saída vai para `logs/pipeline.log`, que o git ignora (`*.log`). Para acompanhar, use `tail -f logs/pipeline.log`.
 - Para ver o agendamento atual, use `crontab -l`.
 
@@ -164,13 +210,16 @@ Sem Java instalado, os testes de Spark são pulados automaticamente.
 - **`_last_hash` com `_` no início**: o Spark ignora arquivos que começam com `_`, então ele não é lido como dado.
 - **Escrita atômica**: os arquivos são gravados em `.tmp` e depois renomeados. Uma falha no meio não deixa arquivo pela metade.
 - **Relógio lido uma vez por coleta**: a data da pasta e o horário do arquivo sempre concordam, mesmo perto da meia-noite.
-- **Salário interpretado na silver**: o texto livre da API (por exemplo `"$35,3k- $52k"` ou `"$14 - $20/hour"`) vira `salary_min`, `salary_max`, `salary_currency` e `salary_period` (`hour`, `month` ou `year`). Os valores ficam no período e na moeda anunciados. Anualizar e montar as faixas salariais fica para a gold. Sem período escrito, só valores a partir de 10 mil são tratados como anuais; abaixo disso, `salary_period` fica nulo. O texto original continua em `salary_raw`.
+- **Salário interpretado na silver**: o texto livre da API (por exemplo `"$35,3k- $52k"`, `"$14 - $20/hour"` ou `"R$ 8.000,00/mês"`) vira `salary_min`, `salary_max`, `salary_currency` e `salary_period` (`hour`, `month` ou `year`). Os valores ficam no período e na moeda anunciados. Anualizar e montar as faixas salariais fica para a gold. Sem período escrito, só valores a partir de 10 mil são tratados como anuais; abaixo disso, `salary_period` fica nulo. O texto original continua em `salary_raw`.
+- **Gold em salário mensal e em reais**: o mês e o real são o padrão no Brasil, e os valores do dashboard saem em R$. Os valores originais (moeda e período anunciados) continuam ao lado dos convertidos. A conversão usa 173,33 horas por mês (40h × 52 semanas ÷ 12), a jornada das vagas remotas internacionais, e não as 220h da CLT. Salário anual é dividido por 12, sem 13º, porque as vagas seguem o formato americano.
+- **Cotações fixas em `seeds/fx_rates.csv`**: preenchidas uma vez a partir da API Frankfurter (dados do Banco Central Europeu), com uma linha para cada moeda que o parser da silver reconhece. `rate_to_brl` é quantos reais vale 1 unidade da moeda; o BCE publica as cotações em relação ao euro, a Frankfurter as entregou com base no dólar, e o valor em reais foi calculado cruzando essas cotações. A API não faz parte do pipeline. Para atualizar as cotações, edite o arquivo; `rate_date` mostra de quando elas são. Vagas em moeda sem cotação continuam na gold, com os valores convertidos nulos.
+- **Vaga ativa**: `is_active` indica se a vaga apareceu na coleta mais recente registrada na silver. Como a bronze não grava nada quando a API não mudou, `last_seen_at` só avança em dias com alguma mudança. Por isso `days_online` pode ficar abaixo do tempo real.
 - **Colunas novas em tabela existente**: a silver adiciona com `ALTER TABLE` as colunas do schema que ainda não existem na tabela Delta. Como elas entram no `record_hash`, rodar a silver de novo sobre todo o bronze preenche as linhas antigas.
 - **Datas da API tratadas como UTC**: o Remotive envia `publication_date` sem fuso horário e o código assume UTC. Isso ainda não foi confirmado.
 
 ## Próximos passos
 
-1. `Dockerfile` e `docker-compose.yml` com Airflow, e uma DAG diária `extract_remotive >> silver_jobs` substituindo o cron provisório.
-2. Camada gold: demanda por tecnologia (tags), vagas por categoria e localização, faixas salariais (anualizando a partir de `salary_min`/`salary_max` e `salary_period`) e tempo de vida das vagas.
+1. `Dockerfile` e `docker-compose.yml` com Airflow, e uma DAG diária `extract_remotive >> silver_jobs >> gold_jobs` substituindo o cron provisório.
+2. Dashboard em cima das tabelas gold.
 3. CI com GitHub Actions (pytest e ruff).
 4. Uma segunda fonte de vagas para validar que o padrão de extração se generaliza.

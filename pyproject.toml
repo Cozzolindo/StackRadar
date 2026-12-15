@@ -22,6 +22,7 @@ dev = [
 
 [tool.setuptools]
 packages = ["ingestion", "functions", "transformations"]
+py-modules = ["pipeline"]
 
 [tool.pytest.ini_options]
 markers = [

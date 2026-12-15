@@ -1,0 +1,7 @@
+currency,rate_to_brl,rate_date,source
+BRL,1.000000,2026-12-09,fixed
+USD,5.688700,2026-12-09,frankfurter (ECB)
+EUR,6.189290,2026-12-09,frankfurter (ECB)
+GBP,7.422141,2026-12-09,frankfurter (ECB)
+CAD,3.995435,2026-12-09,frankfurter (ECB)
+AUD,3.749473,2026-12-09,frankfurter (ECB)
