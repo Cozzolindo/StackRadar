@@ -197,11 +197,26 @@ def transform(bronze_df):
     )
 
     # A mesma vaga aparece em todo snapshot diário; mantém a mais recente de cada lote.
-    latest_first = Window.partitionBy(*KEY_COLUMNS).orderBy(F.col("ingested_at").desc())
+    # Antes de descartar as outras, calcula a janela usando todos os snapshots do lote: num rebuild
+    # completo a bronze inteira é um lote só, e a linha mais recente sozinha perderia o first_seen_at.
+    per_job = Window.partitionBy(*KEY_COLUMNS)
+    latest_first = per_job.orderBy(F.col("ingested_at").desc())
+    ingested, record_hash = F.col("ingested_at"), F.col("record_hash")
     return (
         silver.withColumn("_rn", F.row_number().over(latest_first))
+        .withColumn("_latest_hash", F.first("record_hash").over(latest_first))
+        # Última coleta com conteúdo diferente do atual (nula se nunca mudou dentro do lote).
+        .withColumn("_last_other", F.max(F.when(record_hash != F.col("_latest_hash"), ingested)).over(per_job))
+        .withColumn("first_seen_at", F.min(ingested).over(per_job))
+        .withColumn("last_seen_at", F.max(ingested).over(per_job))
+        # Quando o conteúdo atual apareceu pela última vez seguida: em A -> B -> A vale a volta do A, não o 1º A.
+        .withColumn("last_updated_at", F.min(F.when(
+            (record_hash == F.col("_latest_hash"))
+            & (F.col("_last_other").isNull() | (ingested > F.col("_last_other"))),
+            ingested,
+        )).over(per_job))
         .filter("_rn = 1")
-        .drop("_rn")
+        .drop("_rn", "_latest_hash", "_last_other", "ingested_at")
     )
 
 
@@ -244,8 +259,8 @@ def upsert_silver(spark, df):
     # Carrega depois de qualquer ALTER: um DeltaTable mantém o schema com que foi aberto.
     target = DeltaTable.forPath(spark, path)
 
-    first_seen = "least(t.first_seen_at, s.ingested_at)"
-    last_seen = "greatest(t.last_seen_at, s.ingested_at)"
+    first_seen = "least(t.first_seen_at, s.first_seen_at)"
+    last_seen = "greatest(t.last_seen_at, s.last_seen_at)"
     changed_values = {c: f"s.{c}" for c in BUSINESS_COLUMNS + ["record_hash"]}
 
     (
@@ -253,21 +268,21 @@ def upsert_silver(spark, df):
         .merge(df.alias("s"), " AND ".join(f"t.{c} = s.{c}" for c in KEY_COLUMNS))
         # Conteúdo mudou: assume os valores novos, a menos que este lote seja mais antigo que o já gravado.
         .whenMatchedUpdate(
-            condition="t.record_hash <> s.record_hash AND s.ingested_at >= t.last_updated_at",
-            set={**changed_values, "last_updated_at": "s.ingested_at",
+            condition="t.record_hash <> s.record_hash AND s.last_seen_at >= t.last_updated_at",
+            set={**changed_values, "last_updated_at": "s.last_updated_at",
                  "first_seen_at": first_seen, "last_seen_at": last_seen},
         )
         # Mesmo conteúdo (ou backfill mais antigo): só amplia a janela em que a vaga foi vista. Não faz nada em reexecuções.
         .whenMatchedUpdate(
-            condition="s.ingested_at > t.last_seen_at OR s.ingested_at < t.first_seen_at",
+            condition="s.last_seen_at > t.last_seen_at OR s.first_seen_at < t.first_seen_at",
             set={"first_seen_at": first_seen, "last_seen_at": last_seen},
         )
         .whenNotMatchedInsert(values={
             **{c: f"s.{c}" for c in KEY_COLUMNS},
             **changed_values,
-            "first_seen_at": "s.ingested_at",
-            "last_seen_at": "s.ingested_at",
-            "last_updated_at": "s.ingested_at",
+            "first_seen_at": "s.first_seen_at",
+            "last_seen_at": "s.last_seen_at",
+            "last_updated_at": "s.last_updated_at",
         })
         .execute()
     )

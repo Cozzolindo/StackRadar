@@ -57,3 +57,28 @@ def test_show_tables_prints_every_output(spark, capsys):
                   "gold.jobs", "gold.salary_bands", "gold.tag_demand", "gold.jobs_by_location"]:
         assert f"=== {title} (" in out
     assert "Data Engineer" in out
+
+
+def test_steps_build_layers_one_at_a_time(spark, monkeypatch):
+    write_snapshot()
+    monkeypatch.setattr(extract_remote, "extract_jobs", lambda: pytest.fail("API called"))
+
+    assert pipeline.run_step("silver", spark) == {"silver.jobs": 2}
+    gold = pipeline.run_step("gold", spark)
+    assert gold["gold.jobs"] == 2
+    assert gold["gold.salary_bands"] == 1
+
+
+def test_main_extract_step_does_not_start_spark(monkeypatch):
+    calls = []
+    monkeypatch.setattr(extract_remote, "extract_jobs", lambda: calls.append("extract"))
+    monkeypatch.setattr(pipeline, "get_spark", lambda *a, **k: pytest.fail("Spark started"))
+
+    pipeline.main(["--step", "extract"])
+
+    assert calls == ["extract"]
+
+
+def test_main_rejects_step_with_show():
+    with pytest.raises(SystemExit):
+        pipeline.main(["--step", "gold", "--show"])

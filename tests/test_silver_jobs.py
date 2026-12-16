@@ -1,3 +1,4 @@
+import shutil
 from datetime import datetime, timezone
 
 import pytest
@@ -181,6 +182,39 @@ def test_changed_record_updates_values_but_keeps_first_seen(spark):
 
     assert unchanged.salary_raw is None
     assert (unchanged.first_seen_at, unchanged.last_seen_at, unchanged.last_updated_at) == (day20, day21, day20)
+
+
+def test_full_rebuild_keeps_seen_window_of_every_snapshot(spark):
+    # Silver apagada e reconstruída a partir de toda a bronze de uma vez.
+    write_snapshot([make_job(1), make_job(2), make_job(3)], ts(19))
+    write_snapshot([make_job(1), make_job(2), make_job(3, title="B")], ts(20))
+    write_snapshot([make_job(1, salary="$100k"), make_job(2), make_job(3)], ts(21))
+
+    silver_jobs.run(spark)
+    rows = read_silver(spark)
+    day19, day21 = as_collected(ts(19)), as_collected(ts(21))
+
+    def window(row):
+        return row.first_seen_at, row.last_seen_at, row.last_updated_at
+
+    assert window(rows[1]) == (day19, day21, day21)  # mudou na última coleta
+    assert window(rows[2]) == (day19, day21, day19)  # nunca mudou
+    assert window(rows[3]) == (day19, day21, day21)  # A -> B -> A: o conteúdo atual voltou no dia 21
+
+
+def test_full_rebuild_matches_incremental_runs(spark, isolate_data_dir):
+    write_snapshot([make_job(1), make_job(2)], ts(19))
+    write_snapshot([make_job(1, title="Changed"), make_job(2)], ts(20))
+    write_snapshot([make_job(1, title="Changed")], ts(21))
+
+    for day in (19, 20, 21):
+        silver_jobs.run(spark, f"2026-10-{day}")
+    incremental = read_silver(spark)
+
+    shutil.rmtree(silver_jobs.silver_path("jobs"))
+    silver_jobs.run(spark)
+
+    assert read_silver(spark) == incremental
 
 
 def test_older_backfill_does_not_overwrite_newer_values(spark):
