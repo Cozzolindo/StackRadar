@@ -239,8 +239,18 @@ Sem Java instalado, os testes de Spark são pulados automaticamente.
 
 ## Próximos passos
 
-1. Airflow no `docker-compose.yml` (com Postgres), e uma DAG diária `extract_remotive >> silver_jobs >> gold_jobs` substituindo o cron provisório.
-2. Dashboard em cima das tabelas gold.
-3. Object storage para o data lake, de preferência AWS S3, no lugar do bind mount da pasta `data/`. O código já lê os caminhos de `PYJOBDATA_DATA_DIR`, então a troca é de configuração: apontar a variável para `s3a://...`, adicionar os jars `hadoop-aws` na imagem e passar as credenciais por variável de ambiente (nunca na imagem).
-4. CI com GitHub Actions (pytest e ruff).
-5. Uma segunda fonte de vagas para validar que o padrão de extração se generaliza.
+Nesta ordem:
+
+1. **Airflow** no `docker-compose.yml` (com Postgres), com uma DAG diária `extract_remotive >> silver_jobs >> gold_jobs` substituindo o cron provisório. Junto com ela:
+   - alertas de falha (por exemplo, e-mail quando uma task quebrar);
+   - checagens de data quality declaradas (por exemplo, silver sem `job_id` nulo e gold com linhas), formalizando o que o `validate()` da silver já faz.
+2. **Dashboard** em cima das tabelas gold.
+3. **CI com GitHub Actions**: pytest, ruff e o build da imagem Docker.
+4. **Object storage (AWS S3)** para o data lake, no lugar do bind mount da pasta `data/`, com o bucket criado via **Terraform** (infraestrutura como código). O código já lê os caminhos de `PYJOBDATA_DATA_DIR`, então a troca é de configuração: apontar a variável para `s3a://...`, adicionar os jars `hadoop-aws` na imagem e passar as credenciais por variável de ambiente (nunca na imagem).
+5. **Databricks**, lendo e gravando no mesmo S3: migrar o pipeline como uma "versão 2" e comparar com a versão Docker + Airflow, ou manter o Airflow orquestrando e disparando jobs no Databricks.
+6. **Segunda fonte de vagas: LinkedIn**, para trazer dados reais do mercado (inclusive o brasileiro) e validar que o padrão de extração se generaliza. Usará as páginas públicas de vagas do LinkedIn (sem login), apenas para estudo e sem fins comerciais, com estes cuidados:
+   - pouco volume: uma busca por dia, de 1 a 3 páginas (10 a 30 vagas);
+   - fonte desligada por padrão, ativada por variável de ambiente;
+   - só dados da vaga (título, empresa, local, data, senioridade), nada sobre pessoas;
+   - dados coletados fora do git, e o dashboard publicado mostra só agregados;
+   - aviso no README de que o acesso automatizado contraria os [termos de uso do LinkedIn](https://www.linkedin.com/legal/user-agreement) (§ 8.2).
