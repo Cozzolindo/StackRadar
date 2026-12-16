@@ -14,7 +14,7 @@ def hash_data(data):
 
 
 def generate_filename(base_path, source, ts):
-    # No ':' in the name: Hadoop/Spark paths reject it.
+    # Sem ':' no nome: caminhos do Hadoop/Spark não aceitam esse caractere.
     filename = f"{source}_{ts.strftime('%Y%m%dT%H%M%S%z')}.json"
     return base_path/filename
 

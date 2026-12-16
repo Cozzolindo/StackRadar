@@ -1,10 +1,11 @@
-"""Main routine: bronze -> silver -> gold in one Spark session.
+"""Rotina principal: bronze -> silver -> gold numa única sessão Spark.
 
-    python -m pipeline                 # collect, transform and build gold
-    python -m pipeline --show          # same, then print every output table
-    python -m pipeline --skip-extract  # rebuild silver and gold from the bronze on disk
+    python -m pipeline                 # coleta, transforma e monta a gold
+    python -m pipeline --show          # o mesmo e, depois, imprime todas as tabelas geradas
+    python -m pipeline --skip-extract  # refaz silver e gold a partir da bronze em disco
+    python -m pipeline --step silver   # roda uma camada só (extract | silver | gold): usado pelo Airflow
 
-The cron job (and later each Airflow task) calls this code; the notebook only calls it too.
+O cron (e, depois, cada task do Airflow) chama este código; o notebook também só o chama.
 """
 import argparse
 import logging
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 GOLD_TABLES = ["jobs", "salary_bands", "tag_demand", "jobs_by_location"]
 LAYERS = ("bronze", "silver", "gold")
+STEPS = ("extract", "silver", "gold")
 
 
 def run(spark, skip_extract=False):
@@ -31,6 +33,23 @@ def run(spark, skip_extract=False):
     gold_counts = gold_jobs.run(spark)
     counts = {"silver.jobs": silver_rows, **{f"gold.{name}": rows for name, rows in gold_counts.items()}}
     logger.info("Pipeline finished: %s", counts)
+    return counts
+
+
+def run_step(step, spark=None):
+    """Roda uma única camada. Cada task do DAG do Airflow chama um step, assim uma falha
+    aponta exatamente a camada que quebrou e um retry não repete as que já deram certo."""
+    if step == "extract":
+        # Bronze só chama a API e grava JSON: não precisa de Spark.
+        extract_remote.extract_jobs()
+        counts = {}
+    elif step == "silver":
+        counts = {"silver.jobs": silver_jobs.run(spark)}
+    elif step == "gold":
+        counts = {f"gold.{name}": rows for name, rows in gold_jobs.run(spark).items()}
+    else:
+        raise ValueError(f"unknown step: {step!r} (expected one of {STEPS})")
+    logger.info("Step %s finished: %s", step, counts)
     return counts
 
 
@@ -77,14 +96,24 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run bronze -> silver -> gold.")
     parser.add_argument("--skip-extract", action="store_true", help="do not call the API; reuse bronze files")
     parser.add_argument("--show", action="store_true", help="print the output tables of every layer")
+    parser.add_argument("--step", choices=STEPS, help="run a single layer (one Airflow task each)")
     args = parser.parse_args(argv)
+    if args.step and (args.skip_extract or args.show):
+        parser.error("--step cannot be combined with --skip-extract or --show")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    spark = get_spark("pipeline")
+    if args.step == "extract":
+        run_step("extract")
+        return
+
+    spark = get_spark(f"pipeline-{args.step}" if args.step else "pipeline")
     try:
-        run(spark, skip_extract=args.skip_extract)
-        if args.show:
-            show_tables(spark)
+        if args.step:
+            run_step(args.step, spark)
+        else:
+            run(spark, skip_extract=args.skip_extract)
+            if args.show:
+                show_tables(spark)
     finally:
         spark.stop()
 

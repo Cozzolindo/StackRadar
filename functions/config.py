@@ -7,7 +7,7 @@ TIMEZONE = ZoneInfo("America/Sao_Paulo")
 
 
 def data_dir():
-    # Read on every call so tests and containers can override it via env var.
+    # Lido a cada chamada para que testes e containers possam sobrescrever via variável de ambiente.
     return Path(os.environ.get("PYJOBDATA_DATA_DIR", PROJECT_ROOT / "data"))
 
 
@@ -24,5 +24,5 @@ def gold_path(table):
 
 
 def seed_path(name):
-    # Versioned reference data (e.g. FX rates); lives in the repo, not in the data dir.
+    # Dados de referência versionados (ex.: cotações); ficam no repositório, não na pasta de dados.
     return PROJECT_ROOT/"seeds"/name

@@ -14,15 +14,15 @@ JOBS = [{"id": 1, "title": "Backend Engineer"}]
 
 @pytest.fixture(autouse=True)
 def isolate_data_dir(tmp_path, monkeypatch):
-    # Keep every test writing under a throwaway directory instead of the
-    # real project/data folder.
+    # Faz todo teste gravar numa pasta descartável, e não na
+    # pasta data/ real do projeto.
     monkeypatch.setenv("PYJOBDATA_DATA_DIR", str(tmp_path))
     return tmp_path
 
 
 @pytest.fixture
 def session():
-    # No retries so HTTP error tests don't sleep through backoff.
+    # Sem retries, para os testes de erro HTTP não ficarem esperando o backoff.
     return get_session(retries=0)
 
 
@@ -73,7 +73,7 @@ def test_extract_jobs_writes_new_file_when_payload_changes(session):
     mock_api()
     mock_api(jobs=JOBS + [{"id": 2, "title": "Data Engineer"}])
     first = extract_remote.extract_jobs(session)
-    # Same-second runs would collide on filename; write the second one explicitly.
+    # Execuções no mesmo segundo gerariam o mesmo nome de arquivo; grava a segunda explicitamente.
     later = datetime(2030, 1, 1, 12, 0, 0, tzinfo=TIMEZONE)
     status, payload = extract_remote.fetch_jobs(session)
     second = extract_remote.write_bronze(extract_remote.build_envelope(payload, status, later), later)

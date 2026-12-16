@@ -2,7 +2,7 @@
 
 Pipeline ELT que coleta vagas de TI remotas da API pública do [Remotive](https://remotive.com/api/remote-jobs) e as organiza em uma arquitetura medalhão (bronze → silver → gold), usando PySpark e Delta Lake.
 
-> Projeto de portfólio/estudo. Status atual: **bronze**, **silver** e **gold** implementados. Docker, orquestração com Airflow e dashboard ainda não existem.
+> Projeto de portfólio/estudo. Status atual: **bronze**, **silver** e **gold** implementados e o pipeline roda em **Docker**. Orquestração com Airflow e dashboard ainda não existem.
 
 ## Arquitetura
 
@@ -70,6 +70,9 @@ tests/                 testes com pytest (os da silver sobem um Spark local)
 pipeline.py            rotina principal: roda bronze → silver → gold e imprime as tabelas de saída
 rotina_pricipal.ipynb  notebook que chama o pipeline.py e mostra as tabelas de cada camada
 data/                  dados gerados (ignorado pelo git)
+Dockerfile             imagem com Python, Java, dependências, jars do Delta e o código
+docker-compose.yml     serviço pipeline, com a pasta data/ montada no container
+.dockerignore          o que não entra no build (.venv, data/, .git...)
 ```
 
 ## Pré-requisitos
@@ -188,6 +191,21 @@ Limitações:
 - O agendamento fica no `crontab` do usuário, fora do repositório. Ele precisa ser configurado à mão em cada máquina.
 - É uma solução temporária. Quando a DAG do Airflow estiver pronta, remova a linha com `crontab -e`.
 
+**7. Rodar com Docker**
+
+Só é preciso ter o Docker instalado: o Java, o Python e as dependências já vêm dentro da imagem.
+
+```bash
+docker compose build                                                   # constrói a imagem (a primeira vez demora alguns minutos)
+docker compose run --rm pipeline                                       # bronze -> silver -> gold
+docker compose run --rm pipeline python -m pipeline --skip-extract --show  # sem chamar a API, imprimindo as tabelas
+docker compose run --rm pipeline bash                                  # terminal dentro do container, para investigar
+```
+
+- A pasta `data/` do projeto é montada em `/app/data` no container (bind mount). Os dados sobrevivem ao container e são os mesmos usados pelo `.venv`, pelo notebook e pelo cron.
+- Depois de mudar o código, rode `docker compose build` de novo. Só as últimas camadas são refeitas, então leva segundos.
+- Não rode o container no mesmo horário do cron: duas escritas simultâneas na mesma tabela Delta podem conflitar.
+
 ## Testes
 
 ```bash
@@ -215,11 +233,24 @@ Sem Java instalado, os testes de Spark são pulados automaticamente.
 - **Cotações fixas em `seeds/fx_rates.csv`**: preenchidas uma vez a partir da API Frankfurter (dados do Banco Central Europeu), com uma linha para cada moeda que o parser da silver reconhece. `rate_to_brl` é quantos reais vale 1 unidade da moeda; o BCE publica as cotações em relação ao euro, a Frankfurter as entregou com base no dólar, e o valor em reais foi calculado cruzando essas cotações. A API não faz parte do pipeline. Para atualizar as cotações, edite o arquivo; `rate_date` mostra de quando elas são. Vagas em moeda sem cotação continuam na gold, com os valores convertidos nulos.
 - **Vaga ativa**: `is_active` indica se a vaga apareceu na coleta mais recente registrada na silver. Como a bronze não grava nada quando a API não mudou, `last_seen_at` só avança em dias com alguma mudança. Por isso `days_online` pode ficar abaixo do tempo real.
 - **Colunas novas em tabela existente**: a silver adiciona com `ALTER TABLE` as colunas do schema que ainda não existem na tabela Delta. Como elas entram no `record_hash`, rodar a silver de novo sobre todo o bronze preenche as linhas antigas.
+- **Imagem autossuficiente**: os jars do Delta são baixados durante o build e ficam na imagem, então o container não depende da internet (nem do Maven Central) para iniciar. Esse passo fica antes da cópia do código, para não ser refeito a cada mudança num `.py`.
+- **Dados fora do container**: o container é descartável e os dados não. Por enquanto eles ficam num bind mount da pasta `data/`, simples e fácil de inspecionar. É uma solução provisória: o destino é um object storage (ver próximos passos), sem etapa intermediária com volume nomeado.
 - **Datas da API tratadas como UTC**: o Remotive envia `publication_date` sem fuso horário e o código assume UTC. Isso ainda não foi confirmado.
 
 ## Próximos passos
 
-1. `Dockerfile` e `docker-compose.yml` com Airflow, e uma DAG diária `extract_remotive >> silver_jobs >> gold_jobs` substituindo o cron provisório.
-2. Dashboard em cima das tabelas gold.
-3. CI com GitHub Actions (pytest e ruff).
-4. Uma segunda fonte de vagas para validar que o padrão de extração se generaliza.
+Nesta ordem:
+
+1. **Airflow** no `docker-compose.yml` (com Postgres), com uma DAG diária `extract_remotive >> silver_jobs >> gold_jobs` substituindo o cron provisório. Junto com ela:
+   - alertas de falha (por exemplo, e-mail quando uma task quebrar);
+   - checagens de data quality declaradas (por exemplo, silver sem `job_id` nulo e gold com linhas), formalizando o que o `validate()` da silver já faz.
+2. **Dashboard** em cima das tabelas gold.
+3. **CI com GitHub Actions**: pytest, ruff e o build da imagem Docker.
+4. **Object storage (AWS S3)** para o data lake, no lugar do bind mount da pasta `data/`, com o bucket criado via **Terraform** (infraestrutura como código). O código já lê os caminhos de `PYJOBDATA_DATA_DIR`, então a troca é de configuração: apontar a variável para `s3a://...`, adicionar os jars `hadoop-aws` na imagem e passar as credenciais por variável de ambiente (nunca na imagem).
+5. **Databricks**, lendo e gravando no mesmo S3: migrar o pipeline como uma "versão 2" e comparar com a versão Docker + Airflow, ou manter o Airflow orquestrando e disparando jobs no Databricks.
+6. **Segunda fonte de vagas: LinkedIn**, para trazer dados reais do mercado (inclusive o brasileiro) e validar que o padrão de extração se generaliza. Usará as páginas públicas de vagas do LinkedIn (sem login), apenas para estudo e sem fins comerciais, com estes cuidados:
+   - pouco volume: uma busca por dia, de 1 a 3 páginas (10 a 30 vagas);
+   - fonte desligada por padrão, ativada por variável de ambiente;
+   - só dados da vaga (título, empresa, local, data, senioridade), nada sobre pessoas;
+   - dados coletados fora do git, e o dashboard publicado mostra só agregados;
+   - aviso no README de que o acesso automatizado contraria os [termos de uso do LinkedIn](https://www.linkedin.com/legal/user-agreement) (§ 8.2).

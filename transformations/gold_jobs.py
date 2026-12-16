@@ -8,12 +8,12 @@ from functions.spark import get_spark
 
 logger = logging.getLogger(__name__)
 
-# Monthly BRL is the reference (the usual way salaries are quoted in Brazil).
-# Remote postings follow a 40h week: 40 * 52 / 12 ≈ 173.33 hours per month.
+# A referência é BRL mensal (a forma usual de informar salários no Brasil).
+# Vagas remotas seguem semana de 40h: 40 * 52 / 12 ≈ 173,33 horas por mês.
 HOURS_PER_MONTH = 40 * 52 / 12
 TO_MONTHLY = {"hour": HOURS_PER_MONTH, "month": 1.0, "year": 1 / 12}
 
-# (exclusive upper bound in BRL/month, label). The last band is open-ended.
+# (limite superior exclusivo em BRL/mês, rótulo). A última faixa não tem limite superior.
 SALARY_BANDS = [
     (5000, "< 5k"),
     (10000, "5k-10k"),
@@ -38,7 +38,7 @@ def read_fx_rates(spark, path=None):
 
 
 def validate_fx_rates(fx):
-    # A duplicated currency would multiply job rows in the join.
+    # Uma moeda duplicada multiplicaria as linhas de vagas no join.
     stats = fx.agg(
         F.count("*").alias("rows"),
         F.countDistinct("currency").alias("currencies"),
@@ -99,7 +99,7 @@ def build_jobs(silver, fx):
         band_order.alias("salary_band_order"),
         "first_seen_at", "last_seen_at",
         F.datediff("last_seen_at", "first_seen_at").alias("days_online"),
-        # Active = present in the most recent collection that changed the silver table.
+        # Ativa = presente na coleta mais recente que alterou a tabela silver.
         (F.col("last_seen_at") == F.col("_latest_run")).alias("is_active"),
     )
 
@@ -133,7 +133,7 @@ def build_tag_demand(jobs):
 
 
 def build_jobs_by_location(jobs):
-    # A job listing ["Americas", "LATAM"] counts once in each region; no location -> "Unspecified".
+    # Uma vaga com ["Americas", "LATAM"] conta uma vez em cada região; sem localização -> "Unspecified".
     locations = F.when(F.size("required_locations") > 0, F.col("required_locations")).otherwise(
         F.array(F.lit("Unspecified"))
     )
@@ -148,7 +148,7 @@ def build_jobs_by_location(jobs):
 
 
 def write_gold(df, table):
-    # Gold is fully recomputed from silver on every run, so overwrite keeps it idempotent.
+    # A gold é recalculada inteira a partir da silver a cada execução, então o overwrite a mantém idempotente.
     (
         df.write.format("delta").mode("overwrite")
         .option("overwriteSchema", "true")
