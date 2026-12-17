@@ -41,9 +41,9 @@ with DAG(
             auto_remove="success",
         )
 
-    extract = pipeline_step("extract")
+    bronze = pipeline_step("bronze")
     silver = pipeline_step("silver")
     gold = pipeline_step("gold")
 
-    # Silver só roda se o extract deu certo; gold só se a silver deu certo.
-    extract >> silver >> gold
+    # Silver só roda se o bronze deu certo; gold só se a silver deu certo.
+    bronze >> silver >> gold

@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 GOLD_TABLES = ["jobs", "salary_bands", "tag_demand", "jobs_by_location"]
 LAYERS = ("bronze", "silver", "gold")
-STEPS = ("extract", "silver", "gold")
+STEPS = ("bronze", "silver", "gold")
 
 
 def run(spark, skip_extract=False):
@@ -39,7 +39,7 @@ def run(spark, skip_extract=False):
 def run_step(step, spark=None):
     """Roda uma única camada. Cada task do DAG do Airflow chama um step, assim uma falha
     aponta exatamente a camada que quebrou e um retry não repete as que já deram certo."""
-    if step == "extract":
+    if step == "bronze":
         # Bronze só chama a API e grava JSON: não precisa de Spark.
         extract_remote.extract_jobs()
         counts = {}
