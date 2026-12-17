@@ -11,7 +11,7 @@ def spark(tmp_path_factory):
 
     warehouse = tmp_path_factory.mktemp("warehouse")
     session = get_spark(
-        "pyjobdata-tests",
+        "stackradar-tests",
         master="local[1]",
         extra_conf={
             "spark.sql.warehouse.dir": str(warehouse),

@@ -8,7 +8,7 @@ TIMEZONE = ZoneInfo("America/Sao_Paulo")
 
 def data_dir():
     # Lido a cada chamada para que testes e containers possam sobrescrever via variável de ambiente.
-    return Path(os.environ.get("PYJOBDATA_DATA_DIR", PROJECT_ROOT / "data"))
+    return Path(os.environ.get("STACKRADAR_DATA_DIR", PROJECT_ROOT / "data"))
 
 
 def bronze_path(source):

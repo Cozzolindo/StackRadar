@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 __init__.py
-pyjobdata.egg-info
+*.egg-info
 .pytest_cache/
 # Data files
 data/
@@ -19,3 +19,5 @@ venv/
 .vscode/
 
 .venv
+# Airflow (logs das execuções)
+airflow/logs/

@@ -11,3 +11,4 @@ spark-warehouse
 .vscode
 *.ipynb
 .env
+airflow/

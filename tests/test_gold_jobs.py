@@ -131,7 +131,7 @@ def test_seed_file_covers_every_parsed_currency(spark):
 
 
 def test_run_writes_all_tables_and_is_idempotent(spark, tmp_path, monkeypatch):
-    monkeypatch.setenv("PYJOBDATA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STACKRADAR_DATA_DIR", str(tmp_path))
     silver = spark.createDataFrame([
         silver_row(1, 25000, 35000, "USD", "year", tags=["python"]),
         silver_row(2, 8000, 8000, "BRL", "month", location="Brazil, LATAM"),

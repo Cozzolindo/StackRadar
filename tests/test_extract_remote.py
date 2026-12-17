@@ -16,7 +16,7 @@ JOBS = [{"id": 1, "title": "Backend Engineer"}]
 def isolate_data_dir(tmp_path, monkeypatch):
     # Faz todo teste gravar numa pasta descartável, e não na
     # pasta data/ real do projeto.
-    monkeypatch.setenv("PYJOBDATA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STACKRADAR_DATA_DIR", str(tmp_path))
     return tmp_path
 
 

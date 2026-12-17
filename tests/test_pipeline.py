@@ -11,7 +11,7 @@ pytestmark = pytest.mark.spark
 
 @pytest.fixture(autouse=True)
 def isolate_data_dir(tmp_path, monkeypatch):
-    monkeypatch.setenv("PYJOBDATA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STACKRADAR_DATA_DIR", str(tmp_path))
 
 
 def write_snapshot():

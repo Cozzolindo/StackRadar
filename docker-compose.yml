@@ -1,13 +1,148 @@
-# Orquestra os containers do projeto. Por enquanto só o pipeline;
-# Postgres e Airflow entram aqui no próximo passo.
+# Orquestra os containers do projeto:
+#   - pipeline: a imagem do nosso ELT (bronze -> silver -> gold)
+#   - postgres + airflow-*: o Airflow, que vai agendar e disparar o pipeline todo dia
+#
+#   docker compose up -d                    # sobe o Airflow (o pipeline NÃO roda sozinho)
+#   docker compose run --rm pipeline ...    # roda o pipeline na mão, como antes
+
+# Nome do projeto no Docker: prefixo dos containers (stackradar-airflow-scheduler-1)
+# e do volume. Sem esta linha seria o nome da pasta, que pode mudar.
+name: stackradar
+
+# Bloco reaproveitado por todos os serviços do Airflow (âncora YAML "&" e "<<: *").
+# Variáveis AIRFLOW__SECAO__CHAVE substituem o airflow.cfg: [core] executor = LocalExecutor, etc.
+x-airflow-common: &airflow-common
+  image: apache/airflow:3.4.1
+  environment: &airflow-common-env
+    # LocalExecutor: o próprio scheduler executa as tasks em subprocessos.
+    # Basta para um DAG diário; dispensa Redis + workers Celery do compose oficial.
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    # Banco onde o Airflow guarda o próprio estado (DAGs, execuções, status das tasks, usuários).
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    # Login com usuário e senha (provider FAB, já incluso na imagem oficial).
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    # No Airflow 3 a task não fala direto com o banco: reporta status para a API do api-server.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    # Sem os ~80 DAGs de exemplo poluindo a interface.
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    # DAG novo começa pausado: nada roda até você ligar o botão na interface.
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Lido pelo DAG: caminho da pasta data/ no host, montada nos containers do pipeline.
+    STACKRADAR_HOST_DATA_DIR: ${STACKRADAR_HOST_DIR:?defina STACKRADAR_HOST_DIR no .env}/data
+  volumes:
+    # Os DAGs ficam no repositório e aparecem dentro do container: editou, o Airflow relê.
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
 services:
   pipeline:
-    # Constrói a imagem a partir do Dockerfile desta pasta e dá o nome "pyjobdata".
+    # Constrói a imagem a partir do Dockerfile desta pasta e dá o nome "stackradar".
     build: .
-    image: pyjobdata
+    image: stackradar
+    # Num profile, o "docker compose up" não sobe o pipeline junto com o Airflow;
+    # "docker compose run pipeline" e "docker compose build pipeline" continuam funcionando.
+    profiles: ["manual"]
     # Bind mount: a pasta data/ do projeto aparece como /app/data no container,
     # então bronze/silver/gold sobrevivem ao container (provisório até ir para o S3).
     volumes:
       - ./data:/app/data
-    # Mesmo comando padrão do Dockerfile; argumentos extras vão no "docker compose run".
     command: ["python", "-m", "pipeline"]
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    # Volume nomeado (gerenciado pelo Docker), não bind mount: o Postgres exige permissões
+    # de arquivo que o disco do Windows (/mnt/e) não oferece.
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # Roda uma vez e sai: cria/atualiza as tabelas do Airflow no Postgres e o usuário admin.
+  # Os outros serviços só sobem depois que ele termina com sucesso.
+  airflow-init:
+    <<: *airflow-common
+    command: version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
+
+  # Interface web (http://localhost:8080) + API REST + a Execution API usada pelas tasks.
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Lê os arquivos de airflow/dags/ e grava a estrutura de cada DAG no banco.
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # O "relógio": vê que chegou a hora de um DAG, cria a execução e (LocalExecutor) roda as tasks.
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    # Só o scheduler executa tasks, então só ele recebe acesso ao Docker do host:
+    # o socket é a "porta" do daemon Docker; com ele, o DockerOperator cria os containers do pipeline.
+    # O "<<" não junta listas: ao redefinir volumes, os dois mounts comuns precisam ser repetidos.
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    # O socket pertence ao grupo "docker" do host; entrar nesse grupo (pelo número) dá permissão de uso.
+    group_add:
+      - "${DOCKER_GID:?defina DOCKER_GID no .env}"
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-db-volume:

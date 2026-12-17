@@ -10,7 +10,7 @@ RUN apt-get update \
 # Variáveis de ambiente válidas dentro de todo container criado desta imagem.
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PYJOBDATA_DATA_DIR=/app/data
+    STACKRADAR_DATA_DIR=/app/data
 
 # Pasta de trabalho: os comandos seguintes rodam a partir daqui.
 WORKDIR /app

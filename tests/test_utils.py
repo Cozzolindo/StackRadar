@@ -52,7 +52,7 @@ def test_atomic_write_text_overwrites(tmp_path):
 
 
 def test_paths_follow_data_dir_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("PYJOBDATA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STACKRADAR_DATA_DIR", str(tmp_path))
 
     assert bronze_path("remotive") == tmp_path/"bronze"/"remotive"
     assert silver_path("jobs") == tmp_path/"silver"/"jobs"

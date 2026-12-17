@@ -2,7 +2,7 @@ from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 
 
-def get_spark(app_name="pyjobdata", master="local[*]", extra_conf=None):
+def get_spark(app_name="stackradar", master="local[*]", extra_conf=None):
     builder = (
         SparkSession.builder.appName(app_name)
         .master(master)
